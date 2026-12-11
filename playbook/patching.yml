@@ -1,6 +1,6 @@
 ---
 - name: Linux Server Patching
-  hosts: linux_servers
+  hosts: all
   become: yes
   serial: 1
 
