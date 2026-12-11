@@ -1,0 +1,43 @@
+```yaml
+---
+- name: Ubuntu Package Installation Using AWX Survey
+  hosts: all
+  become: yes
+  gather_facts: yes
+
+  tasks:
+
+    - name: Validate Ubuntu operating system
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == "Ubuntu"
+        fail_msg: "This playbook supports Ubuntu only."
+
+    - name: Display selected package
+      ansible.builtin.debug:
+        msg: "Selected package: {{ package_name }}"
+
+    - name: Update APT package cache
+      ansible.builtin.apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: Install selected package
+      ansible.builtin.apt:
+        name: "{{ package_name }}"
+        state: present
+
+    - name: Verify package installation
+      ansible.builtin.command:
+        argv:
+          - dpkg-query
+          - -W
+          - -f=${Status}
+          - "{{ package_name }}"
+      register: package_status
+      changed_when: false
+
+    - name: Display installation status
+      ansible.builtin.debug:
+        msg: "{{ package_name }} installation status: {{ package_status.stdout }}"
+```
