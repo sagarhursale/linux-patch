@@ -1,0 +1,16 @@
+---
+- name: Test Linux Connectivity
+  hosts: all
+  gather_facts: yes
+  tasks:
+
+    - name: Test connection
+      ansible.builtin.ping:
+
+    - name: Check hostname
+      ansible.builtin.command: hostname
+      changed_when: false
+
+    - name: Display OS information
+      ansible.builtin.debug:
+        msg: "{{ ansible_distribution }} {{ ansible_distribution_version }}"
