@@ -1,16 +1,41 @@
 ---
-- name: Test Linux Connectivity
+- name: Test Ubuntu Linux Connectivity
   hosts: all
+  become: yes
   gather_facts: yes
+
   tasks:
 
-    - name: Test connection
+    - name: Test SSH connectivity
       ansible.builtin.ping:
 
     - name: Check hostname
       ansible.builtin.command: hostname
+      register: hostname_output
       changed_when: false
 
-    - name: Display OS information
+    - name: Display hostname
       ansible.builtin.debug:
-        msg: "{{ ansible_distribution }} {{ ansible_distribution_version }}"
+        msg: "Hostname: {{ hostname_output.stdout }}"
+
+    - name: Display Ubuntu version
+      ansible.builtin.debug:
+        msg: "OS: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+
+    - name: Check Ubuntu kernel version
+      ansible.builtin.command: uname -r
+      register: kernel_output
+      changed_when: false
+
+    - name: Display kernel version
+      ansible.builtin.debug:
+        msg: "Kernel: {{ kernel_output.stdout }}"
+
+    - name: Check disk space
+      ansible.builtin.command: df -h /
+      register: disk_output
+      changed_when: false
+
+    - name: Display disk space
+      ansible.builtin.debug:
+        var: disk_output.stdout_lines
