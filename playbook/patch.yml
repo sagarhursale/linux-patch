@@ -1,22 +1,30 @@
+```yaml
 ---
-- name: Ubuntu Linux Patching
+- name: Ubuntu Linux Patching Automation
   hosts: all
   become: yes
   gather_facts: yes
+  serial: 1
 
   tasks:
 
-    - name: Verify operating system
+    # 1. Validate Operating System
+    - name: Verify Ubuntu operating system
       ansible.builtin.assert:
         that:
           - ansible_distribution == "Ubuntu"
         fail_msg: "This playbook supports Ubuntu servers only."
 
+    # 2. Display Server Information
     - name: Display server details
       ansible.builtin.debug:
-        msg: "Patching server {{ inventory_hostname }}"
+        msg:
+          - "Hostname: {{ inventory_hostname }}"
+          - "OS: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+          - "Kernel: {{ ansible_kernel }}"
 
-    - name: Check disk space
+    # 3. Check Disk Space
+    - name: Check root filesystem disk space
       ansible.builtin.command: df -h /
       register: disk_status
       changed_when: false
@@ -25,32 +33,86 @@
       ansible.builtin.debug:
         var: disk_status.stdout_lines
 
-    - name: Update APT cache
+    # 4. Validate Survey Inputs
+    - name: Validate patch type
+      ansible.builtin.assert:
+        that:
+          - patch_type in ['full', 'security', 'kernel']
+        fail_msg: "Invalid patch type selected."
+
+    - name: Validate reboot option
+      ansible.builtin.assert:
+        that:
+          - reboot_required | lower in ['yes', 'no']
+        fail_msg: "Invalid reboot option selected."
+
+    # 5. Update APT Cache
+    - name: Update Ubuntu package cache
       ansible.builtin.apt:
         update_cache: yes
         cache_valid_time: 3600
 
-    - name: Full system patching
+    # 6. Full Patching
+    - name: Perform full system patching
       ansible.builtin.apt:
         upgrade: dist
       when: patch_type == "full"
 
-    - name: Security patching
-      ansible.builtin.command: unattended-upgrade --dry-run
+    # 7. Security Patching
+    - name: Install security updates
+      ansible.builtin.command: unattended-upgrade
       when: patch_type == "security"
-      changed_when: false
+      register: security_patch_result
+      changed_when: "'No packages found that can be upgraded' not in security_patch_result.stdout"
 
-    - name: Install available kernel packages
+    # 8. Kernel Patching
+    - name: Install latest Ubuntu generic kernel
       ansible.builtin.apt:
         name: linux-generic
         state: latest
       when: patch_type == "kernel"
 
-    - name: Check kernel version
+    # 9. Check Reboot Requirement
+    - name: Check reboot required file
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: reboot_file
+
+    - name: Display reboot requirement
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'Ubuntu requires a reboot.' if reboot_file.stat.exists
+             else 'Ubuntu does not require a reboot.' }}
+
+    # 10. Reboot Server
+    - name: Reboot Ubuntu server
+      ansible.builtin.reboot:
+        msg: "Reboot initiated by AWX after Linux patching"
+        reboot_timeout: 600
+        connect_timeout: 10
+        test_command: whoami
+      when:
+        - reboot_required | lower == "yes"
+        - reboot_file.stat.exists
+
+    # 11. Verify Connectivity
+    - name: Verify server connectivity after patching
+      ansible.builtin.ping:
+
+    # 12. Collect Final Kernel Version
+    - name: Check final kernel version
       ansible.builtin.command: uname -r
-      register: kernel_version
+      register: final_kernel
       changed_when: false
 
-    - name: Display current kernel
+    # 13. Display Final Results
+    - name: Display patching summary
       ansible.builtin.debug:
-        msg: "Current kernel: {{ kernel_version.stdout }}"
+        msg:
+          - "Server: {{ inventory_hostname }}"
+          - "Patching Type: {{ patch_type }}"
+          - "Reboot Selection: {{ reboot_required }}"
+          - "Reboot Required by Ubuntu: {{ reboot_file.stat.exists }}"
+          - "Final Kernel Version: {{ final_kernel.stdout }}"
+          - "Patching completed successfully."
+```
