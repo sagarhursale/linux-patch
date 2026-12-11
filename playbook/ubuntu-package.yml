@@ -1,5 +1,5 @@
 ---
-- name: Ubuntu Package Installation Using AWX Survey
+- name: Ubuntu Package Installation Using AWX 
   hosts: all
   become: yes
   gather_facts: yes
