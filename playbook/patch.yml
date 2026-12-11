@@ -1,0 +1,72 @@
+---
+- name: Patch Linux servers
+  hosts: all
+  become: true
+  serial: "{{ batch_size | default('25%') }}"
+  max_fail_percentage: 10
+
+  vars:
+    security_only: true
+    reboot_allowed: true
+    critical_services: []      # e.g. ['sshd', 'nginx']
+
+  tasks:
+    - name: Pre-check | at least 2 GB free on /
+      ansible.builtin.assert:
+        that: >
+          (ansible_mounts | selectattr('mount', 'equalto', '/') | first).size_available > 2000000000
+        fail_msg: "Not enough free space on /"
+
+    - name: Pre-check | ensure needs-restarting is available (RHEL family)
+      ansible.builtin.dnf:
+        name: dnf-utils
+        state: present
+      when: ansible_os_family == "RedHat"
+
+    - name: Save package list for rollback reference
+      ansible.builtin.shell: >
+        {{ 'rpm -qa' if ansible_os_family == 'RedHat' else 'dpkg -l' }}
+        > /var/tmp/pkgs-before-{{ ansible_date_time.date }}.txt
+      changed_when: false
+
+    - name: Patch (RHEL family)
+      ansible.builtin.dnf:
+        name: "*"
+        security: "{{ security_only | bool }}"
+        state: latest
+      when: ansible_os_family == "RedHat"
+
+    - name: Patch (Debian family)
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: dist
+      when: ansible_os_family == "Debian"
+
+    - name: Check reboot required (RHEL family)
+      ansible.builtin.command: needs-restarting -r
+      register: rh_reboot
+      failed_when: false
+      changed_when: false
+      when: ansible_os_family == "RedHat"
+
+    - name: Check reboot required (Debian family)
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: deb_reboot
+      when: ansible_os_family == "Debian"
+
+    - name: Reboot if needed and allowed
+      ansible.builtin.reboot:
+        reboot_timeout: 900
+      when:
+        - reboot_allowed | bool
+        - (rh_reboot.rc | default(0)) == 1 or (deb_reboot.stat.exists | default(false))
+
+    - name: Post-check | gather service state
+      ansible.builtin.service_facts:
+
+    - name: Post-check | critical services running
+      ansible.builtin.assert:
+        that: ansible_facts.services[item + '.service'].state == 'running'
+        fail_msg: "{{ item }} is not running"
+      loop: "{{ critical_services }}"
