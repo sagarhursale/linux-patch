@@ -58,11 +58,17 @@
       when: patch_type == "full"
 
     # 7. Security Patching
+    - name: Install unattended-upgrades package
+      ansible.builtin.apt:
+        name: unattended-upgrades
+        state: present
+      when: patch_type == "security"
+
     - name: Install security updates
       ansible.builtin.command: unattended-upgrade
       when: patch_type == "security"
       register: security_patch_result
-      changed_when: "'No packages found that can be upgraded' not in security_patch_result.stdout"
+      changed_when: security_patch_result.rc == 0
 
     # 8. Kernel Patching
     - name: Install latest Ubuntu generic kernel
@@ -83,16 +89,14 @@
           {{ 'Ubuntu requires a reboot.' if reboot_file.stat.exists
              else 'Ubuntu does not require a reboot.' }}
 
-    # 10. Reboot Server
+    # 10. Reboot Server Based on Survey Selection
     - name: Reboot Ubuntu server
       ansible.builtin.reboot:
-        msg: "Reboot initiated by AWX after Linux patching"
+        msg: "Reboot initiated by AAP after Linux patching"
         reboot_timeout: 600
         connect_timeout: 10
         test_command: whoami
-      when:
-        - reboot_required | lower == "yes"
-        - reboot_file.stat.exists
+      when: reboot_required | lower == "yes"
 
     # 11. Verify Connectivity
     - name: Verify server connectivity after patching
