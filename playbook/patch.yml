@@ -1,3 +1,4 @@
+```yaml
 ---
 - name: Ubuntu Linux Patching Automation
   hosts: all
@@ -24,7 +25,7 @@
 
     # 3. Check Disk Space
     - name: Check root filesystem disk space
-      ansible.builtin.command: df -h /
+      ansible.builtin.command: df -P /
       register: disk_status
       changed_when: false
 
@@ -32,26 +33,48 @@
       ansible.builtin.debug:
         var: disk_status.stdout_lines
 
-    # 4. Validate Survey Input
+    # 4. Validate Disk Space
+    - name: Validate minimum free disk space
+      ansible.builtin.assert:
+        that:
+          - (ansible_mounts | selectattr('mount', 'equalto', '/') | map(attribute='size_available') | first | default(0) | int) > 2147483648
+        fail_msg: "Less than 2 GB free on root filesystem. Aborting patching."
+
+    # 5. Validate Survey Inputs
     - name: Validate patch type
       ansible.builtin.assert:
         that:
-          - patch_type in ['full', 'security', 'kernel']
+          - patch_type | default('') in ['full', 'security', 'kernel']
         fail_msg: "Invalid patch type selected."
 
-    # 5. Update APT Cache
-    - name: Update Ubuntu package cache
+    - name: Validate reboot option
+      ansible.builtin.assert:
+        that:
+          - reboot_option | default('') in ['yes', 'no']
+        fail_msg: "Invalid reboot option selected."
+
+    # 6. Clean Old APT Cache
+    - name: Clean old APT package cache
+      ansible.builtin.command: apt-get clean
+      changed_when: false
+
+    # 7. Update APT Repository
+    - name: Refresh Ubuntu package repository
       ansible.builtin.apt:
         update_cache: yes
-        cache_valid_time: 3600
+        cache_valid_time: 0
+        update_cache_retries: 5
+        update_cache_retry_max_delay: 12
 
-    # 6. Full Patching
+    # 8. Full Patching
     - name: Perform full system patching
       ansible.builtin.apt:
         upgrade: dist
+        update_cache: yes
+        cache_valid_time: 0
       when: patch_type == "full"
 
-    # 7. Security Patching
+    # 9. Security Patching
     - name: Install unattended-upgrades package
       ansible.builtin.apt:
         name: unattended-upgrades
@@ -60,55 +83,9 @@
 
     - name: Install security updates
       ansible.builtin.command: unattended-upgrade
-      when: patch_type == "security"
       register: security_patch_result
       changed_when: security_patch_result.rc == 0
+      when: patch_type == "security"
 
-    # 8. Kernel Patching
-    - name: Install latest Ubuntu generic kernel
-      ansible.builtin.apt:
-        name: linux-generic
-        state: latest
-      when: patch_type == "kernel"
-
-    # 9. Check Reboot Requirement
-    - name: Check reboot required file
-      ansible.builtin.stat:
-        path: /var/run/reboot-required
-      register: reboot_file
-
-    - name: Display reboot requirement
-      ansible.builtin.debug:
-        msg: >-
-          {{ 'Reboot required. Starting automatic reboot.'
-             if reboot_file.stat.exists
-             else 'Reboot not required. Skipping reboot.' }}
-
-    # 10. Automatic Reboot
-    - name: Reboot Ubuntu server if required
-      ansible.builtin.reboot:
-        msg: "Automatic reboot initiated by AAP after patching"
-        reboot_timeout: 600
-        connect_timeout: 10
-        test_command: whoami
-      when: reboot_file.stat.exists
-
-    # 11. Verify Connectivity
-    - name: Verify server connectivity after patching
-      ansible.builtin.ping:
-
-    # 12. Collect Final Kernel Version
-    - name: Check final kernel version
-      ansible.builtin.command: uname -r
-      register: final_kernel
-      changed_when: false
-
-    # 13. Display Final Results
-    - name: Display patching summary
-      ansible.builtin.debug:
-        msg:
-          - "Server: {{ inventory_hostname }}"
-          - "Patching Type: {{ patch_type }}"
-          - "Reboot Required: {{ reboot_file.stat.exists }}"
-          - "Final Kernel Version: {{ final_kernel.stdout }}"
-          - "Patching completed successfully."
+    # 10. Kernel Patching
+    - name: Install
