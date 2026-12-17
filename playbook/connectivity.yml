@@ -1,41 +1,28 @@
 ---
-- name: Test Ubuntu Linux Connectivity
+- name: Test AWS Dynamic Inventory
   hosts: all
   become: yes
   gather_facts: yes
 
   tasks:
 
-    - name: Test SSH connectivity
-      ansible.builtin.ping:
-
-    - name: Check hostname
-      ansible.builtin.command: hostname
-      register: hostname_output
-      changed_when: false
-
     - name: Display hostname
       ansible.builtin.debug:
-        msg: "Hostname: {{ hostname_output.stdout }}"
+        msg: "Hostname: {{ inventory_hostname }}"
 
-    - name: Display Ubuntu version
+    - name: Display private IP
+      ansible.builtin.debug:
+        msg: "Private IP: {{ ansible_default_ipv4.address }}"
+
+    - name: Display OS version
       ansible.builtin.debug:
         msg: "OS: {{ ansible_distribution }} {{ ansible_distribution_version }}"
 
-    - name: Check Ubuntu kernel version
-      ansible.builtin.command: uname -r
-      register: kernel_output
+    - name: Check uptime
+      ansible.builtin.command: uptime
+      register: uptime_result
       changed_when: false
 
-    - name: Display kernel version
+    - name: Display uptime
       ansible.builtin.debug:
-        msg: "Kernel: {{ kernel_output.stdout }}"
-
-    - name: Check disk space
-      ansible.builtin.command: df -h /
-      register: disk_output
-      changed_when: false
-
-    - name: Display disk space
-      ansible.builtin.debug:
-        var: disk_output.stdout_lines
+        var: uptime_result.stdout
