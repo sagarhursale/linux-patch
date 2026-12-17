@@ -1,247 +1,193 @@
 ---
-- name: Enterprise Ubuntu Linux Patching Automation
+- name: Production Ubuntu Linux Patching
   hosts: all
   become: true
   gather_facts: true
   serial: 1
-  any_errors_fatal: true
 
   vars:
-    minimum_disk_space_gb: 2
-    report_file: /var/log/linux-patching-report.txt
+    minimum_root_disk_space: 15
+    patch_type: "full"
+    reboot_required: "no"
+    kernel_package: "linux-aws"
 
   tasks:
 
-    # 1. Display survey values
+    # ------------------------------------------------
+    # 1. PRE-CHECKS
+    # ------------------------------------------------
 
-    - name: Display AWX Survey Inputs
+    - name: Display patching information
       ansible.builtin.debug:
         msg:
-          - "Environment: {{ environment | default('NOT PROVIDED') }}"
-          - "Patch Type: {{ patch_type | default('NOT PROVIDED') }}"
-          - "Reboot: {{ reboot_required | default('NOT PROVIDED') }}"
-          - "Install Packages: {{ install_packages | default('NOT PROVIDED') }}"
-          - "Approval: {{ maintenance_approved | default('NOT PROVIDED') }}"
-          - "Change Ticket: {{ change_ticket | default('NOT PROVIDED') }}"
-
-    # 2. Validate all survey inputs
-
-    - name: Validate survey inputs
-      ansible.builtin.assert:
-        that:
-          - environment is defined
-          - environment is string
-          - environment | trim | lower in ['uat', 'production']
-
-          - patch_type is defined
-          - patch_type is string
-          - patch_type | trim | lower in ['full', 'security', 'kernel']
-
-          - reboot_required is defined
-          - reboot_required is string
-          - reboot_required | trim | lower in ['yes', 'no']
-
-          - install_packages is defined
-          - install_packages is string
-          - install_packages | trim | lower in ['yes', 'no']
-
-          - maintenance_approved is defined
-          - maintenance_approved is string
-          - maintenance_approved | trim | lower in ['yes', 'no']
-
-          - change_ticket is defined
-          - change_ticket is string
-          - change_ticket | trim | length > 0
-
-        fail_msg: "Invalid AWX Survey values. Check survey configuration."
-
-    # 3. Production approval validation
-
-    - name: Validate production approval
-      ansible.builtin.assert:
-        that:
-          - maintenance_approved | trim | lower == 'yes'
-        fail_msg: "Production patching requires maintenance approval."
-      when: environment | trim | lower == 'production'
-
-    # 4. Validate Ubuntu
+          - "Starting Production Linux Patching"
+          - "Server: {{ inventory_hostname }}"
+          - "OS: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+          - "Patch Type: {{ patch_type }}"
+          - "Reboot Required: {{ reboot_required }}"
+          - "Current Kernel: {{ ansible_kernel }}"
 
     - name: Validate Ubuntu operating system
       ansible.builtin.assert:
         that:
-          - ansible_distribution == 'Ubuntu'
-        fail_msg: "Only Ubuntu servers are supported."
+          - ansible_distribution == "Ubuntu"
+        fail_msg: "This playbook supports Ubuntu only."
 
-    # 5. Capture previous kernel
+    - name: Validate survey selections
+      ansible.builtin.assert:
+        that:
+          - patch_type in ['full', 'security', 'kernel']
+          - reboot_required in ['yes', 'no']
+        fail_msg: "Invalid survey selection."
 
-    - name: Capture previous kernel
-      ansible.builtin.command: uname -r
-      register: old_kernel
+    - name: Check root filesystem space
+      ansible.builtin.shell: |
+        df -P / | awk 'NR==2 {print $5}' | tr -d '%'
+      register: root_disk_usage
       changed_when: false
-
-    # 6. Capture previous uptime
-
-    - name: Capture previous uptime
-      ansible.builtin.command: uptime -p
-      register: old_uptime
-      changed_when: false
-
-    # 7. Check disk space
 
     - name: Validate root filesystem space
       ansible.builtin.assert:
         that:
-          - >
-            (ansible_mounts
-            | selectattr('mount', 'equalto', '/')
-            | map(attribute='size_available')
-            | first | int)
-            >= minimum_disk_space_gb * 1073741824
-        fail_msg: "Insufficient root filesystem space."
+          - (100 - root_disk_usage.stdout | int) >= minimum_root_disk_space
+        fail_msg: "Insufficient root filesystem free space."
 
-    # 8. Update APT cache
+    - name: Capture pre-patching kernel
+      ansible.builtin.set_fact:
+        kernel_before: "{{ ansible_kernel }}"
 
-    - name: Update APT cache
+    - name: Capture patching start time
+      ansible.builtin.set_fact:
+        patch_start_time: "{{ ansible_date_time.iso8601 }}"
+
+    # ------------------------------------------------
+    # 2. UPDATE REPOSITORY CACHE
+    # ------------------------------------------------
+
+    - name: Update APT repository cache
       ansible.builtin.apt:
         update_cache: true
         cache_valid_time: 0
-        lock_timeout: 600
+      register: apt_cache_result
 
-    # 9. Full patching
+    # ------------------------------------------------
+    # 3. FULL PATCHING
+    # ------------------------------------------------
 
     - name: Perform full system patching
       ansible.builtin.apt:
         upgrade: dist
         update_cache: false
-        dpkg_options: force-confold
-        lock_timeout: 600
-      when: patch_type | trim | lower == 'full'
+        autoremove: true
+        autoclean: true
+      register: full_patch_result
+      when: patch_type == "full"
 
-    # 10. Security patching
+    # ------------------------------------------------
+    # 4. SECURITY PATCHING
+    # ------------------------------------------------
 
-    - name: Install unattended upgrades
+    - name: Install unattended-upgrades package
       ansible.builtin.apt:
         name: unattended-upgrades
         state: present
-        lock_timeout: 600
-      when: patch_type | trim | lower == 'security'
+      when: patch_type == "security"
 
-    - name: Apply security updates
+    - name: Perform security patching
       ansible.builtin.command:
-        argv:
-          - unattended-upgrade
-          - --verbose
-      register: security_result
-      changed_when: false
-      when: patch_type | trim | lower == 'security'
+        cmd: unattended-upgrade --verbose
+      register: security_patch_result
+      when: patch_type == "security"
 
-    # 11. Kernel patching
+    # ------------------------------------------------
+    # 5. KERNEL PATCHING
+    # ------------------------------------------------
 
-    - name: Install kernel updates
+    - name: Perform kernel patching
       ansible.builtin.apt:
-        name: linux-generic
+        name: "{{ kernel_package }}"
         state: latest
         update_cache: false
-        lock_timeout: 600
-      when:
-        - patch_type | trim | lower == 'kernel'
-        - ansible_architecture == 'x86_64'
+      register: kernel_patch_result
+      when: patch_type == "kernel"
 
-    # 12. Install additional packages
+    # ------------------------------------------------
+    # 6. CHECK REBOOT REQUIREMENT
+    # ------------------------------------------------
 
-    - name: Install additional packages
-      ansible.builtin.apt:
-        name:
-          - curl
-          - wget
-          - vim
-        state: present
-        lock_timeout: 600
-      when: install_packages | trim | lower == 'yes'
-
-    # 13. Check reboot requirement
-
-    - name: Check reboot flag
+    - name: Check whether reboot is required
       ansible.builtin.stat:
         path: /var/run/reboot-required
       register: reboot_flag
 
-    # 14. Conditional reboot
+    - name: Display reboot status
+      ansible.builtin.debug:
+        msg: >-
+          Reboot required by OS:
+          {{ reboot_flag.stat.exists | default(false) }}
 
-    - name: Reboot Linux server
+    # ------------------------------------------------
+    # 7. OPTIONAL REBOOT USING SURVEY
+    # ------------------------------------------------
+
+    - name: Reboot production server
       ansible.builtin.reboot:
+        msg: "Reboot initiated by AWX production patching."
         reboot_timeout: 1800
-        connect_timeout: 30
+        connect_timeout: 10
         post_reboot_delay: 30
         test_command: uptime
       when:
-        - reboot_required | trim | lower == 'yes'
-        - reboot_flag.stat.exists
+        - reboot_required == "yes"
+        - reboot_flag.stat.exists | default(false)
 
-    # 15. Capture updated kernel
+    # ------------------------------------------------
+    # 8. POST PATCHING VALIDATION
+    # ------------------------------------------------
 
-    - name: Capture updated kernel
-      ansible.builtin.command: uname -r
-      register: new_kernel
+    - name: Gather post-patching facts
+      ansible.builtin.setup:
+
+    - name: Capture new kernel version
+      ansible.builtin.set_fact:
+        kernel_after: "{{ ansible_kernel }}"
+
+    - name: Capture patching completion time
+      ansible.builtin.set_fact:
+        patch_end_time: "{{ ansible_date_time.iso8601 }}"
+
+    - name: Check server uptime
+      ansible.builtin.command:
+        cmd: uptime
+      register: server_uptime
       changed_when: false
 
-    # 16. Validate connectivity
-
-    - name: Validate Linux connectivity
-      ansible.builtin.ping:
-
-    # 17. Capture updated uptime
-
-    - name: Capture updated uptime
-      ansible.builtin.command: uptime -p
-      register: new_uptime
+    - name: Check root filesystem after patching
+      ansible.builtin.command:
+        cmd: df -h /
+      register: disk_after
       changed_when: false
 
-    # 18. Check pending reboot
+    # ------------------------------------------------
+    # 9. FINAL REPORT
+    # ------------------------------------------------
 
-    - name: Check pending reboot
-      ansible.builtin.stat:
-        path: /var/run/reboot-required
-      register: final_reboot_flag
-
-    # 19. Generate report
-
-    - name: Generate patching report
-      ansible.builtin.copy:
-        dest: "{{ report_file }}"
-        mode: '0644'
-        content: |
-          ========================================
-          LINUX PATCHING EXECUTION REPORT
-          ========================================
-
-          Server: {{ inventory_hostname }}
-          Environment: {{ environment }}
-          Change Ticket: {{ change_ticket }}
-          Patch Type: {{ patch_type }}
-
-          Previous Kernel: {{ old_kernel.stdout }}
-          Current Kernel: {{ new_kernel.stdout }}
-
-          Previous Uptime: {{ old_uptime.stdout }}
-          Current Uptime: {{ new_uptime.stdout }}
-
-          Reboot Requested: {{ reboot_required }}
-          Reboot Pending: {{ final_reboot_flag.stat.exists }}
-
-          Execution Status: SUCCESS
-
-          ========================================
-
-    # 20. Final output
-
-    - name: Display final result
+    - name: Production patching summary
       ansible.builtin.debug:
         msg:
-          - "Patching completed successfully."
+          - "===================================="
+          - "PRODUCTION PATCHING REPORT"
+          - "===================================="
           - "Server: {{ inventory_hostname }}"
-          - "Environment: {{ environment }}"
+          - "OS: {{ ansible_distribution }} {{ ansible_distribution_version }}"
           - "Patch Type: {{ patch_type }}"
-          - "Previous Kernel: {{ old_kernel.stdout }}"
-          - "Current Kernel: {{ new_kernel.stdout }}"
-          - "Reboot Pending: {{ final_reboot_flag.stat.exists }}"
+          - "Kernel Before: {{ kernel_before }}"
+          - "Kernel After: {{ kernel_after }}"
+          - "Reboot Selected: {{ reboot_required }}"
+          - "OS Reboot Flag: {{ reboot_flag.stat.exists | default(false) }}"
+          - "Start Time: {{ patch_start_time }}"
+          - "End Time: {{ patch_end_time }}"
+          - "Uptime: {{ server_uptime.stdout }}"
+          - "Disk Usage: {{ disk_after.stdout }}"
+          - "STATUS: PATCHING COMPLETED"
+          - "===================================="
